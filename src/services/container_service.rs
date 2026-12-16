@@ -45,7 +45,7 @@ impl ContainerService {
                 .bind(&request.image_url)
                 .bind(now)
                 .bind(now)
-                .bind(false)
+                .bind(request.is_disposed.unwrap_or(false))
                 .execute(pool)
                 .await?;
 
@@ -78,7 +78,7 @@ impl ContainerService {
                 .bind(&request.image_url)
                 .bind(now)
                 .bind(now)
-                .bind(false)
+                .bind(request.is_disposed.unwrap_or(false))
                 .execute(pool)
                 .await?;
 
@@ -96,7 +96,7 @@ impl ContainerService {
                     image_url: request.image_url,
                     created_at: now,
                     updated_at: now,
-                    is_disposed: false,
+                    is_disposed: request.is_disposed.unwrap_or(false),
                 })
             }
         }
@@ -263,7 +263,7 @@ impl ContainerService {
                     _ => "c.created_at",
                 };
                 let sort_direction = if sort_order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
-                query_str.push_str(&format!(" ORDER BY {} {}", sort_column, sort_direction));
+                query_str.push_str(&format!(" ORDER BY {} {}, c.id", sort_column, sort_direction));
 
                 // Add pagination
                 let offset = ((page - 1) * per_page) as i64;
@@ -388,7 +388,7 @@ impl ContainerService {
                     _ => "c.created_at",
                 };
                 let sort_direction = if sort_order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
-                query.push_str(&format!(" ORDER BY {} {}", sort_column, sort_direction));
+                query.push_str(&format!(" ORDER BY {} {}, c.id", sort_column, sort_direction));
 
                 // Add pagination
                 let offset = (page - 1) * per_page;

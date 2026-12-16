@@ -19,6 +19,7 @@ pub struct Loan {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct CreateLoanRequest {
+    pub loan_date: Option<LoanDate>,
     pub item_id: Uuid,
 
     #[validate(length(min = 1, max = 20))]
@@ -64,7 +65,28 @@ pub struct LoansListResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LoanDate {
+    Timestamp(DateTime<Utc>),
+    Date(chrono::NaiveDate),
+}
+
+impl LoanDate {
+    pub fn timestamp(self) -> DateTime<Utc> {
+        match self {
+            Self::Timestamp(time) => time,
+            Self::Date(date) => date.and_time(chrono::NaiveTime::MIN).and_utc(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 pub struct LoanFilters {
+    pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub sort_order: Option<String>,
+    pub loaned_from: Option<DateTime<Utc>>,
+    pub loaned_before: Option<DateTime<Utc>>,
     pub item_id: Option<Uuid>,
     pub student_number: Option<String>,
     pub active_only: Option<bool>,

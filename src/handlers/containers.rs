@@ -8,7 +8,7 @@ use validator::Validate;
 
 use crate::error::AppError;
 use crate::models::{
-    Container, ContainerWithItemCount, ContainersListResponse, CreateContainerRequest, UpdateContainerRequest,
+    Container, ContainersListResponse, CreateContainerRequest, UpdateContainerRequest,
 };
 
 

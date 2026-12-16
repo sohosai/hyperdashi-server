@@ -16,6 +16,7 @@ pub struct Container {
 
 #[derive(Debug, Serialize, Deserialize, Validate)]
 pub struct CreateContainerRequest {
+    pub is_disposed: Option<bool>,
     #[validate(length(min = 1, max = 100))]
     pub id: Option<String>,
     #[validate(length(min = 1, max = 100))]

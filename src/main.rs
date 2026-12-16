@@ -141,6 +141,10 @@ async fn main() -> anyhow::Result<()> {
             "/items/bulk/disposed",
             axum::routing::put(handlers::bulk_update_items_disposed_status),
         )
+        .route(
+            "/items/bulk/container",
+            axum::routing::put(handlers::bulk_move_to_container),
+        )
         // Cable color routes
         .route(
             "/cable_colors",

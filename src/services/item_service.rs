@@ -1,8 +1,9 @@
 use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
-use crate::models::{CreateItemRequest, Item, ItemsListResponse, UpdateItemRequest};
+use crate::models::{CreateItemRequest, Item, ItemsQuery, ItemsListResponse, UpdateItemRequest};
 use chrono::Utc;
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row};
+use super::list_query::pagination;
 use uuid::Uuid;
 
 pub struct ItemService {
@@ -39,8 +40,8 @@ impl ItemService {
                     INSERT INTO items (
                         id, name, label_id, model_number, remarks, purchase_year,
                         purchase_amount, durability_years, is_depreciation_target, connection_names,
-                        cable_color_pattern, storage_location, container_id, storage_type, qr_code_type, image_url
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                        cable_color_pattern, storage_location, container_id, storage_type, qr_code_type, image_url, is_disposed
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
                     "#,
                 )
                 .bind(new_id)
@@ -59,6 +60,7 @@ impl ItemService {
                 .bind(&storage_type)
                 .bind(&req.qr_code_type)
                 .bind(&req.image_url)
+                .bind(req.is_disposed.unwrap_or(false))
                 .execute(pool)
                 .await?;
 
@@ -88,8 +90,8 @@ impl ItemService {
                     INSERT INTO items (
                         id, name, label_id, model_number, remarks, purchase_year,
                         purchase_amount, durability_years, is_depreciation_target, connection_names,
-                        cable_color_pattern, storage_location, container_id, storage_type, qr_code_type, image_url
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                        cable_color_pattern, storage_location, container_id, storage_type, qr_code_type, image_url, is_disposed
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
                     "#,
                 )
                 .bind(new_id_str)
@@ -108,6 +110,7 @@ impl ItemService {
                 .bind(storage_type)
                 .bind(req.qr_code_type)
                 .bind(req.image_url)
+                .bind(req.is_disposed.unwrap_or(false))
                 .execute(pool)
                 .await?;
 
@@ -206,710 +209,152 @@ impl ItemService {
         }
     }
 
-    pub async fn list_items(
-        &self,
-        page: u32,
-        per_page: u32,
-        search: Option<String>,
-        is_on_loan: Option<bool>,
-        is_disposed: Option<bool>,
-        container_id: Option<String>,
-        storage_type: Option<String>,
-        connection_names: Option<String>,
-    ) -> AppResult<ItemsListResponse> {
-        let offset = ((page - 1) * per_page) as i64;
-        let limit = per_page as i64;
-
-        match &self.db {
+    pub async fn list_items(&self, params: &ItemsQuery) -> AppResult<ItemsListResponse> {
+        let (page, per_page) = pagination(params.page, params.per_page);
+        let total = match &self.db {
             DatabasePool::Postgres(pool) => {
-                // 動的WHEREクエリを構築（PostgreSQL版）
-                let mut where_conditions = Vec::new();
-                let mut param_index = 1;
-
-                // 検索条件
-                if search.is_some() {
-                    where_conditions.push(format!("(name ILIKE ${} OR label_id ILIKE ${} OR model_number ILIKE ${} OR remarks ILIKE ${})", param_index, param_index+1, param_index+2, param_index+3));
-                    param_index += 4;
-                }
-
-                // 貸出状態フィルター
-                if is_on_loan.is_some() {
-                    where_conditions.push(format!("is_on_loan = ${}", param_index));
-                    param_index += 1;
-                }
-
-                // 廃棄状態フィルター
-                if is_disposed.is_some() {
-                    where_conditions.push(format!("is_disposed = ${}", param_index));
-                    param_index += 1;
-                }
-
-                // コンテナIDフィルター
-                if container_id.is_some() {
-                    where_conditions.push(format!("container_id = ${}", param_index));
-                    param_index += 1;
-                }
-
-                // 保管タイプフィルター
-                if storage_type.is_some() {
-                    where_conditions.push(format!("storage_type = ${}", param_index));
-                    param_index += 1;
-                }
-
-                if connection_names.is_some() {
-                    where_conditions.push(format!("connection_names ILIKE ${}", param_index));
-                    param_index += 1;
-                }
-
-                let where_clause = if where_conditions.is_empty() {
-                    String::new()
-                } else {
-                    format!("WHERE {}", where_conditions.join(" AND "))
-                };
-
-                let query_str = format!(
-                    r#"
-                    SELECT
-                        id, name, label_id, model_number, remarks, purchase_year,
-                        purchase_amount, durability_years, is_depreciation_target,
-                        connection_names, cable_color_pattern, storage_location,
-                        container_id, storage_type, is_on_loan, qr_code_type, is_disposed, image_url,
-                        created_at, updated_at
-                    FROM items
-                    {}
-                    ORDER BY created_at DESC
-                    LIMIT ${} OFFSET ${}
-                    "#,
-                    where_clause,
-                    param_index,
-                    param_index + 1
-                );
-
-                let count_query_str =
-                    format!("SELECT COUNT(*) as count FROM items {}", where_clause);
-
-                // パラメーターをバインド
-                let mut query = sqlx::query(&query_str);
-                let mut count_query = sqlx::query(&count_query_str);
-
-                // 検索条件
-                if let Some(search_term) = &search {
-                    let search_pattern = format!("%{}%", search_term);
-                    query = query
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone());
-                    count_query = count_query
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern);
-                }
-
-                // 貸出状態フィルター
-                if let Some(loan_status) = is_on_loan {
-                    query = query.bind(loan_status);
-                    count_query = count_query.bind(loan_status);
-                }
-
-                // 廃棄状態フィルター
-                if let Some(disposed_status) = is_disposed {
-                    query = query.bind(disposed_status);
-                    count_query = count_query.bind(disposed_status);
-                }
-
-                // コンテナIDフィルター
-                if let Some(container_id_val) = &container_id {
-                    query = query.bind(container_id_val);
-                    count_query = count_query.bind(container_id_val);
-                }
-
-                // 保管タイプフィルター
-                if let Some(storage_type_val) = &storage_type {
-                    query = query.bind(storage_type_val);
-                    count_query = count_query.bind(storage_type_val);
-                }
-
-                if let Some(connection_names_val) = &connection_names {
-                    let connection_pattern = format!("%{}%", connection_names_val);
-                    query = query.bind(connection_pattern.clone());
-                    count_query = count_query.bind(connection_pattern);
-                }
-
-                // LIMIT と OFFSET
-                query = query.bind(limit).bind(offset);
-
-                let rows = query.fetch_all(pool).await?;
-                let items: Vec<Item> = rows
-                    .into_iter()
-                    .map(|row| self.row_to_item_postgres(row))
-                    .collect();
-
-                let count_row = count_query.fetch_one(pool).await?;
-                let total: i64 = count_row.get("count");
-
-                Ok(ItemsListResponse {
-                    items,
-                    total,
-                    page,
-                    per_page,
-                })
+                let mut count = QueryBuilder::default();
+                params.build(&mut count, true, false);
+                count.build_query_scalar().fetch_one(pool).await?
             }
             DatabasePool::Sqlite(pool) => {
-                // 動的WHEREクエリを構築（簡単な方法）
-                let mut where_conditions = Vec::new();
-
-                // 検索条件
-                if search.is_some() {
-                    where_conditions.push(
-                        "(name LIKE ? OR label_id LIKE ? OR model_number LIKE ? OR remarks LIKE ?)"
-                            .to_string(),
-                    );
-                }
-
-                // 貸出状態フィルター
-                if is_on_loan.is_some() {
-                    where_conditions.push("is_on_loan = ?".to_string());
-                }
-
-                // 廃棄状態フィルター
-                if is_disposed.is_some() {
-                    where_conditions.push("is_disposed = ?".to_string());
-                }
-
-                // コンテナIDフィルター
-                if container_id.is_some() {
-                    where_conditions.push("container_id = ?".to_string());
-                }
-
-                // 保管タイプフィルター
-                if storage_type.is_some() {
-                    where_conditions.push("storage_type = ?".to_string());
-                }
-
-                if connection_names.is_some() {
-                    where_conditions.push("connection_names LIKE ?".to_string());
-                }
-
-                let where_clause = if where_conditions.is_empty() {
-                    String::new()
-                } else {
-                    format!("WHERE {}", where_conditions.join(" AND "))
-                };
-
-                // シンプルなアプローチで実装（フィルター条件ごとに分岐）
-                let (items, total) = if search.is_none()
-                    && is_on_loan.is_none()
-                    && is_disposed.is_none()
-                    && container_id.is_none()
-                    && storage_type.is_none()
-                    && connection_names.is_none()
-                {
-                    // フィルターなし
-                    let rows = sqlx::query(
-                        r#"
-                        SELECT
-                            id, name, label_id, model_number, remarks, purchase_year,
-                            purchase_amount, durability_years, is_depreciation_target,
-                            connection_names, cable_color_pattern, storage_location,
-                            container_id, storage_type, is_on_loan, qr_code_type, is_disposed, image_url,
-                            created_at, updated_at
-                        FROM items
-                        ORDER BY created_at DESC
-                        LIMIT ?1 OFFSET ?2
-                        "#,
-                    )
-                    .bind(limit)
-                    .bind(offset)
-                    .fetch_all(pool)
-                    .await?;
-
-                    let items: Vec<Item> =
-                        rows.into_iter().map(|row| self.row_to_item(row)).collect();
-
-                    let count_row = sqlx::query("SELECT COUNT(*) as count FROM items")
-                        .fetch_one(pool)
-                        .await?;
-                    let total: i64 = count_row.get("count");
-
-                    (items, total)
-                } else {
-                    // フィルターあり - 動的クエリを使用
-                    let query_str = format!(
-                        r#"
-                        SELECT
-                            id, name, label_id, model_number, remarks, purchase_year,
-                            purchase_amount, durability_years, is_depreciation_target,
-                            connection_names, cable_color_pattern, storage_location,
-                            container_id, storage_type, is_on_loan, qr_code_type, is_disposed, image_url,
-                            created_at, updated_at
-                        FROM items
-                        {}
-                        ORDER BY created_at DESC
-                        LIMIT ? OFFSET ?
-                        "#,
-                        where_clause
-                    );
-
-                    let count_query_str =
-                        format!("SELECT COUNT(*) as count FROM items {}", where_clause);
-
-                    // パラメーターをバインドするためのヘルパー関数
-                    let mut query = sqlx::query(&query_str);
-                    let mut count_query = sqlx::query(&count_query_str);
-
-                    // 検索条件
-                    if let Some(search_term) = &search {
-                        let search_pattern = format!("%{}%", search_term);
-                        query = query
-                            .bind(search_pattern.clone())
-                            .bind(search_pattern.clone())
-                            .bind(search_pattern.clone())
-                            .bind(search_pattern.clone());
-                        count_query = count_query
-                            .bind(search_pattern.clone())
-                            .bind(search_pattern.clone())
-                            .bind(search_pattern.clone())
-                            .bind(search_pattern);
-                    }
-
-                    // 貸出状態フィルター
-                    if let Some(loan_status) = is_on_loan {
-                        let loan_value = if loan_status { 1i32 } else { 0i32 };
-                        query = query.bind(loan_value);
-                        count_query = count_query.bind(loan_value);
-                    }
-
-                    // 廃棄状態フィルター
-                    if let Some(disposed_status) = is_disposed {
-                        let disposed_value = if disposed_status { 1i32 } else { 0i32 };
-                        query = query.bind(disposed_value);
-                        count_query = count_query.bind(disposed_value);
-                    }
-
-                    // コンテナIDフィルター
-                    if let Some(container_id_val) = &container_id {
-                        query = query.bind(container_id_val);
-                        count_query = count_query.bind(container_id_val);
-                    }
-
-                    // 保管タイプフィルター
-                    if let Some(storage_type_val) = &storage_type {
-                        query = query.bind(storage_type_val);
-                        count_query = count_query.bind(storage_type_val);
-                    }
-
-                    if let Some(connection_names_val) = &connection_names {
-                        let connection_pattern = format!("%{}%", connection_names_val);
-                        query = query.bind(connection_pattern.clone());
-                        count_query = count_query.bind(connection_pattern);
-                    }
-
-                    // LIMIT/OFFSETをバインド
-                    query = query.bind(limit).bind(offset);
-
-                    let rows = query.fetch_all(pool).await?;
-                    let items: Vec<Item> =
-                        rows.into_iter().map(|row| self.row_to_item(row)).collect();
-
-                    let count_row = count_query.fetch_one(pool).await?;
-                    let total: i64 = count_row.get("count");
-
-                    (items, total)
-                };
-
-                Ok(ItemsListResponse {
-                    items,
-                    total,
-                    page,
-                    per_page,
-                })
+                let mut count = QueryBuilder::default();
+                params.build(&mut count, true, false);
+                count.build_query_scalar().fetch_one(pool).await?
             }
-        }
+        };
+        let items = self.query_items(params, true).await?;
+        Ok(ItemsListResponse {
+            items,
+            total,
+            page,
+            per_page,
+        })
     }
 
-    pub async fn list_items_for_csv(
-        &self,
-        search: Option<String>,
-        is_on_loan: Option<bool>,
-        is_disposed: Option<bool>,
-        container_id: Option<String>,
-        storage_type: Option<String>,
-        connection_names: Option<String>,
-    ) -> AppResult<Vec<Item>> {
+    pub async fn query_items(&self, params: &ItemsQuery, paged: bool) -> AppResult<Vec<Item>> {
         match &self.db {
             DatabasePool::Postgres(pool) => {
-                // 動的WHEREクエリを構築（PostgreSQL版）
-                let mut where_conditions = Vec::new();
-                let mut param_index = 1;
-
-                // 検索条件
-                if search.is_some() {
-                    where_conditions.push(format!(
-                        "(name ILIKE ${} OR label_id ILIKE ${} OR model_number ILIKE ${} OR remarks ILIKE ${})",
-                        param_index,
-                        param_index + 1,
-                        param_index + 2,
-                        param_index + 3
-                    ));
-                    param_index += 4;
-                }
-
-                // 貸出状態フィルター
-                if is_on_loan.is_some() {
-                    where_conditions.push(format!("is_on_loan = ${}", param_index));
-                    param_index += 1;
-                }
-
-                // 廃棄状態フィルター
-                if is_disposed.is_some() {
-                    where_conditions.push(format!("is_disposed = ${}", param_index));
-                    param_index += 1;
-                }
-
-                // コンテナIDフィルター
-                if container_id.is_some() {
-                    where_conditions.push(format!("container_id = ${}", param_index));
-                    param_index += 1;
-                }
-
-                // 保管タイプフィルター
-                if storage_type.is_some() {
-                    where_conditions.push(format!("storage_type = ${}", param_index));
-                    param_index += 1;
-                }
-
-                if connection_names.is_some() {
-                    where_conditions.push(format!("connection_names ILIKE ${}", param_index));
-                }
-
-                let where_clause = if where_conditions.is_empty() {
-                    String::new()
-                } else {
-                    format!("WHERE {}", where_conditions.join(" AND "))
-                };
-
-                let query_str = format!(
-                    r#"
-                    SELECT
-                        id, name, label_id, model_number, remarks, purchase_year,
-                        purchase_amount, durability_years, is_depreciation_target,
-                        connection_names, cable_color_pattern, storage_location,
-                        container_id, storage_type, is_on_loan, qr_code_type, is_disposed, image_url,
-                        created_at, updated_at
-                    FROM items
-                    {}
-                    ORDER BY created_at DESC
-                    "#,
-                    where_clause
-                );
-
-                // パラメーターをバインド
-                let mut query = sqlx::query(&query_str);
-
-                // 検索条件
-                if let Some(search_term) = &search {
-                    let search_pattern = format!("%{}%", search_term);
-                    query = query
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern);
-                }
-
-                // 貸出状態フィルター
-                if let Some(loan_status) = is_on_loan {
-                    query = query.bind(loan_status);
-                }
-
-                // 廃棄状態フィルター
-                if let Some(disposed_status) = is_disposed {
-                    query = query.bind(disposed_status);
-                }
-
-                // コンテナIDフィルター
-                if let Some(container_id_val) = &container_id {
-                    query = query.bind(container_id_val);
-                }
-
-                // 保管タイプフィルター
-                if let Some(storage_type_val) = &storage_type {
-                    query = query.bind(storage_type_val);
-                }
-
-                if let Some(connection_names_val) = &connection_names {
-                    query = query.bind(format!("%{}%", connection_names_val));
-                }
-
-                let rows = query.fetch_all(pool).await?;
+                let mut sql = QueryBuilder::default();
+                params.build(&mut sql, false, paged);
+                let rows = sql.build().fetch_all(pool).await?;
                 Ok(rows
                     .into_iter()
                     .map(|row| self.row_to_item_postgres(row))
                     .collect())
             }
             DatabasePool::Sqlite(pool) => {
-                // 動的WHEREクエリを構築（SQLite版）
-                let mut where_conditions = Vec::new();
-
-                // 検索条件
-                if search.is_some() {
-                    where_conditions.push(
-                        "(name LIKE ? OR label_id LIKE ? OR model_number LIKE ? OR remarks LIKE ?)"
-                            .to_string(),
-                    );
-                }
-
-                // 貸出状態フィルター
-                if is_on_loan.is_some() {
-                    where_conditions.push("is_on_loan = ?".to_string());
-                }
-
-                // 廃棄状態フィルター
-                if is_disposed.is_some() {
-                    where_conditions.push("is_disposed = ?".to_string());
-                }
-
-                // コンテナIDフィルター
-                if container_id.is_some() {
-                    where_conditions.push("container_id = ?".to_string());
-                }
-
-                // 保管タイプフィルター
-                if storage_type.is_some() {
-                    where_conditions.push("storage_type = ?".to_string());
-                }
-
-                if connection_names.is_some() {
-                    where_conditions.push("connection_names LIKE ?".to_string());
-                }
-
-                let where_clause = if where_conditions.is_empty() {
-                    String::new()
-                } else {
-                    format!("WHERE {}", where_conditions.join(" AND "))
-                };
-
-                let query_str = format!(
-                    r#"
-                    SELECT
-                        id, name, label_id, model_number, remarks, purchase_year,
-                        purchase_amount, durability_years, is_depreciation_target,
-                        connection_names, cable_color_pattern, storage_location,
-                        container_id, storage_type, is_on_loan, qr_code_type, is_disposed, image_url,
-                        created_at, updated_at
-                    FROM items
-                    {}
-                    ORDER BY created_at DESC
-                    "#,
-                    where_clause
-                );
-
-                // パラメーターをバインド
-                let mut query = sqlx::query(&query_str);
-
-                // 検索条件
-                if let Some(search_term) = &search {
-                    let search_pattern = format!("%{}%", search_term);
-                    query = query
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern.clone())
-                        .bind(search_pattern);
-                }
-
-                // 貸出状態フィルター
-                if let Some(loan_status) = is_on_loan {
-                    let loan_value = if loan_status { 1i32 } else { 0i32 };
-                    query = query.bind(loan_value);
-                }
-
-                // 廃棄状態フィルター
-                if let Some(disposed_status) = is_disposed {
-                    let disposed_value = if disposed_status { 1i32 } else { 0i32 };
-                    query = query.bind(disposed_value);
-                }
-
-                // コンテナIDフィルター
-                if let Some(container_id_val) = &container_id {
-                    query = query.bind(container_id_val);
-                }
-
-                // 保管タイプフィルター
-                if let Some(storage_type_val) = &storage_type {
-                    query = query.bind(storage_type_val);
-                }
-
-                if let Some(connection_names_val) = &connection_names {
-                    query = query.bind(format!("%{}%", connection_names_val));
-                }
-
-                let rows = query.fetch_all(pool).await?;
+                let mut sql = QueryBuilder::default();
+                params.build(&mut sql, false, paged);
+                let rows = sql.build().fetch_all(pool).await?;
                 Ok(rows.into_iter().map(|row| self.row_to_item(row)).collect())
             }
         }
     }
 
-    pub async fn update_item(&self, id: Uuid, req: UpdateItemRequest) -> AppResult<Item> {
-        match &self.db {
-            DatabasePool::Postgres(pool) => {
-                // まず物品が存在するかチェック
-                let _existing_item = self.get_item(id).await?;
-
-                // JSON配列フィールドをシリアライズ
-                let connection_names_json = req
-                    .connection_names
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| {
-                        AppError::InternalServerError(format!(
-                            "Failed to serialize connection_names: {}",
-                            e
-                        ))
-                    })?;
-
-                let cable_color_pattern_json = req
-                    .cable_color_pattern
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| {
-                        AppError::InternalServerError(format!(
-                            "Failed to serialize cable_color_pattern: {}",
-                            e
-                        ))
-                    })?;
-
-                let storage_location = req.storage_location;
-
-                let now = chrono::Utc::now();
-
-                sqlx::query(
-                    r#"
-                    UPDATE items SET
-                        name = COALESCE($2, name),
-                        label_id = COALESCE($3, label_id),
-                        model_number = COALESCE($4, model_number),
-                        remarks = COALESCE($5, remarks),
-                        purchase_year = COALESCE($6, purchase_year),
-                        purchase_amount = COALESCE($7, purchase_amount),
-                        durability_years = COALESCE($8, durability_years),
-                        is_depreciation_target = COALESCE($9, is_depreciation_target),
-                        connection_names = COALESCE($10, connection_names),
-                        cable_color_pattern = COALESCE($11, cable_color_pattern),
-                        storage_location = COALESCE($12, storage_location),
-                        container_id = COALESCE($13, container_id),
-                        storage_type = COALESCE($14, storage_type),
-                        qr_code_type = COALESCE($15, qr_code_type),
-                        image_url = COALESCE($16, image_url),
-                        updated_at = $17
-                    WHERE id = $1
-                    "#,
-                )
-                .bind(id)
-                .bind(&req.name)
-                .bind(&req.label_id)
-                .bind(&req.model_number)
-                .bind(&req.remarks)
-                .bind(req.purchase_year)
-                .bind(req.purchase_amount)
-                .bind(req.durability_years)
-                .bind(req.is_depreciation_target)
-                .bind(&connection_names_json)
-                .bind(&cable_color_pattern_json)
-                .bind(&storage_location)
-                .bind(&req.container_id)
-                .bind(&req.storage_type)
-                .bind(&req.qr_code_type)
-                .bind(&req.image_url)
-                .bind(now)
-                .execute(pool)
-                .await?;
-
-                // 更新後の物品を取得して返す
-                self.get_item(id).await
-            }
-            DatabasePool::Sqlite(pool) => {
-                // まず物品が存在するかチェック
-                let _existing_item = self.get_item(id).await?;
-
-                // JSON配列フィールドをシリアライズ
-                let connection_names_json = req
-                    .connection_names
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| {
-                        AppError::InternalServerError(format!(
-                            "Failed to serialize connection_names: {}",
-                            e
-                        ))
-                    })?;
-
-                let cable_color_pattern_json = req
-                    .cable_color_pattern
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| {
-                        AppError::InternalServerError(format!(
-                            "Failed to serialize cable_color_pattern: {}",
-                            e
-                        ))
-                    })?;
-
-                let storage_location = req.storage_location;
-
-                let now = chrono::Utc::now();
-                let id_str = id.to_string();
-
-                sqlx::query(
-                    r#"
-                    UPDATE items SET
-                        name = COALESCE(?2, name),
-                        label_id = COALESCE(?3, label_id),
-                        model_number = COALESCE(?4, model_number),
-                        remarks = COALESCE(?5, remarks),
-                        purchase_year = COALESCE(?6, purchase_year),
-                        purchase_amount = COALESCE(?7, purchase_amount),
-                        durability_years = COALESCE(?8, durability_years),
-                        is_depreciation_target = COALESCE(?9, is_depreciation_target),
-                        connection_names = COALESCE(?10, connection_names),
-                        cable_color_pattern = COALESCE(?11, cable_color_pattern),
-                        storage_location = COALESCE(?12, storage_location),
-                        container_id = COALESCE(?13, container_id),
-                        storage_type = COALESCE(?14, storage_type),
-                        qr_code_type = COALESCE(?15, qr_code_type),
-                        image_url = COALESCE(?16, image_url),
-                        updated_at = ?17
-                    WHERE id = ?1
-                    "#,
-                )
-                .bind(id_str)
-                .bind(req.name)
-                .bind(req.label_id)
-                .bind(req.model_number)
-                .bind(req.remarks)
-                .bind(req.purchase_year)
-                .bind(req.purchase_amount)
-                .bind(req.durability_years)
-                .bind(req.is_depreciation_target)
-                .bind(connection_names_json)
-                .bind(cable_color_pattern_json)
-                .bind(storage_location)
-                .bind(req.container_id)
-                .bind(req.storage_type)
-                .bind(req.qr_code_type)
-                .bind(req.image_url)
-                .bind(now)
-                .execute(pool)
-                .await?;
-
-                // 更新後の物品を取得して返す
-                self.get_item(id).await
-            }
+    pub async fn update_item(&self, id: Uuid, mut req: UpdateItemRequest) -> AppResult<Item> {
+        if req.storage_type.as_deref() == Some("location") {
+            req.container_id = Some(None);
         }
+
+        // Only include submitted columns. This lets a single update set a field
+        // to NULL without overwriting unrelated fields changed by another user.
+        let connections = req
+            .connection_names
+            .map(|v| serde_json::json!(v).to_string());
+        let colors = req
+            .cable_color_pattern
+            .map(|v| serde_json::json!(v).to_string());
+        macro_rules! update {
+            ($pool:expr, $id:expr) => {{
+                let mut sql = QueryBuilder::new("UPDATE items SET updated_at = ");
+                sql.push_bind(Utc::now());
+                if let Some(v) = req.name {
+                    sql.push(", name = ").push_bind(v);
+                }
+                if let Some(v) = req.label_id {
+                    sql.push(", label_id = ").push_bind(v);
+                }
+                if let Some(v) = req.model_number {
+                    sql.push(", model_number = ").push_bind(v);
+                }
+                if let Some(v) = req.remarks {
+                    sql.push(", remarks = ").push_bind(v);
+                }
+                if let Some(v) = req.purchase_year {
+                    sql.push(", purchase_year = ").push_bind(v);
+                }
+                if let Some(v) = req.purchase_amount {
+                    sql.push(", purchase_amount = ").push_bind(v);
+                }
+                if let Some(v) = req.durability_years {
+                    sql.push(", durability_years = ").push_bind(v);
+                }
+                if let Some(v) = req.is_depreciation_target {
+                    sql.push(", is_depreciation_target = ").push_bind(v);
+                }
+                if let Some(v) = connections {
+                    sql.push(", connection_names = ").push_bind(v);
+                }
+                if let Some(v) = colors {
+                    sql.push(", cable_color_pattern = ").push_bind(v);
+                }
+                if let Some(v) = req.storage_location {
+                    sql.push(", storage_location = ").push_bind(v);
+                }
+                if let Some(v) = req.container_id {
+                    sql.push(", container_id = ").push_bind(v);
+                }
+                if let Some(v) = req.storage_type {
+                    sql.push(", storage_type = ").push_bind(v);
+                }
+                if let Some(v) = req.qr_code_type {
+                    sql.push(", qr_code_type = ").push_bind(v);
+                }
+                if let Some(v) = req.is_disposed {
+                    sql.push(", is_disposed = ").push_bind(v);
+                }
+                if let Some(v) = req.image_url {
+                    sql.push(", image_url = ").push_bind(v);
+                }
+                sql.push(" WHERE id = ").push_bind($id);
+                sql.build().execute($pool).await?;
+            }};
+        }
+        match &self.db {
+            DatabasePool::Postgres(pool) => update!(pool, id),
+            DatabasePool::Sqlite(pool) => update!(pool, id.to_string()),
+        }
+        self.get_item(id).await
+    }
+
+    pub async fn bulk_move_to_container(&self, ids: &[Uuid], container_id: &str) -> AppResult<()> {
+        if ids.is_empty() {
+            return Err(AppError::BadRequest("備品を選択してください".into()));
+        }
+        const MOVE: &str = "UPDATE items SET storage_type = 'container', container_id = $1,
+            storage_location = (SELECT location FROM containers WHERE id = $1),
+            updated_at = $2 WHERE id = $3
+            AND EXISTS (SELECT 1 FROM containers WHERE id = $1 AND NOT is_disposed)";
+        let now = Utc::now();
+        macro_rules! move_items {
+            ($pool:expr, $ids:expr) => {{
+                let mut tx = $pool.begin().await?;
+                for id in $ids {
+                    let result = sqlx::query(MOVE).bind(container_id).bind(now).bind(id)
+                        .execute(&mut *tx).await?;
+                    if result.rows_affected() != 1 {
+                        return Err(AppError::BadRequest("備品または移動先のコンテナが見つかりません".into()));
+                    }
+                }
+                tx.commit().await?;
+            }};
+        }
+        match &self.db {
+            DatabasePool::Postgres(pool) => move_items!(pool, ids),
+            DatabasePool::Sqlite(pool) => move_items!(pool, ids.iter().map(Uuid::to_string)),
+        }
+        Ok(())
     }
 
     pub async fn update_item_image(&self, id: &str, image_url: &str) -> AppResult<Item> {
