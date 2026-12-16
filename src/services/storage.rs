@@ -111,9 +111,19 @@ impl S3Storage {
         let aws_s3_config = s3_config_builder.build();
         let client = S3Client::from_conf(aws_s3_config);
 
-        // Use custom endpoint URL or default AWS S3 format
-        let base_url = if let Ok(endpoint) = std::env::var("S3_ENDPOINT") {
-            format!("{}/{}", endpoint, s3_config.bucket_name)
+        // S3_PUBLIC_ENDPOINT overrides the browser-facing host in generated
+        // URLs (S3_ENDPOINT may be a Docker-internal hostname).
+        let public_endpoint = std::env::var("S3_PUBLIC_ENDPOINT")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let base_url = if let Some(public_endpoint) = public_endpoint {
+            format!(
+                "{}/{}",
+                public_endpoint.trim_end_matches('/'),
+                s3_config.bucket_name
+            )
+        } else if let Ok(endpoint) = std::env::var("S3_ENDPOINT") {
+            format!("{}/{}", endpoint.trim_end_matches('/'), s3_config.bucket_name)
         } else {
             format!(
                 "https://{}.s3.{}.amazonaws.com",
@@ -181,9 +191,12 @@ impl S3Storage {
     }
 
     pub async fn delete(&self, url: &str) -> AppResult<()> {
-        // Extract key from URL
+        // Extract key regardless of whether the URL uses the internal
+        // endpoint or the public endpoint host.
+        let marker = format!("/{}/", self.bucket_name);
         let key = url
-            .strip_prefix(&format!("{}/", self.base_url))
+            .split_once(&marker)
+            .map(|(_, key)| key)
             .ok_or_else(|| AppError::StorageError("Invalid S3 URL".to_string()))?;
 
         self.client
