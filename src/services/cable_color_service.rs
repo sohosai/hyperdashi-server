@@ -105,7 +105,7 @@ impl CableColorService {
                     r#"
                     SELECT id, name, hex_code, description, created_at, updated_at
                     FROM cable_colors
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT $1 OFFSET $2
                     "#,
                 )
@@ -136,7 +136,7 @@ impl CableColorService {
                     r#"
                     SELECT id, name, hex_code, description, created_at, updated_at
                     FROM cable_colors
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT ?1 OFFSET ?2
                     "#,
                 )

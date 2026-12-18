@@ -8,47 +8,13 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::error::AppResult;
-use crate::models::{CreateItemRequest, Item, ItemsListResponse, UpdateItemRequest};
-
-#[derive(Deserialize)]
-pub struct ItemsQuery {
-    #[serde(default = "default_page")]
-    pub page: u32,
-    #[serde(default = "default_per_page")]
-    pub per_page: u32,
-    pub search: Option<String>,
-    pub is_on_loan: Option<bool>,
-    pub is_disposed: Option<bool>,
-    pub container_id: Option<String>,
-    pub storage_type: Option<String>,
-    pub connection_names: Option<String>,
-}
-
-fn default_page() -> u32 {
-    1
-}
-
-fn default_per_page() -> u32 {
-    20
-}
+use crate::models::{CreateItemRequest, Item, ItemsQuery, ItemsListResponse, UpdateItemRequest};
 
 pub async fn list_items(
     State((_storage_service, _cable_color_service, item_service, _loan_service, _container_service, _connector_service, _tag_service)): State<crate::AppState>,
     Query(params): Query<ItemsQuery>,
 ) -> AppResult<Json<ItemsListResponse>> {
-    let response = item_service
-        .list_items(
-            params.page,
-            params.per_page,
-            params.search,
-            params.is_on_loan,
-            params.is_disposed,
-            params.container_id,
-            params.storage_type,
-            params.connection_names,
-        )
-        .await?;
-
+    let response = item_service.list_items(&params).await?;
     Ok(Json(response))
 }
 
@@ -56,17 +22,7 @@ pub async fn export_items_csv(
     State((_storage_service, _cable_color_service, item_service, _loan_service, _container_service, _connector_service, _tag_service)): State<crate::AppState>,
     Query(params): Query<ItemsQuery>,
 ) -> AppResult<(HeaderMap, String)> {
-    let items = item_service
-        .list_items_for_csv(
-            params.search,
-            params.is_on_loan,
-            params.is_disposed,
-            params.container_id,
-            params.storage_type,
-            params.connection_names,
-        )
-        .await?;
-
+    let items = item_service.query_items(&params, false).await?;
     let csv = items_to_csv(&items);
 
     let mut headers = HeaderMap::new();
@@ -226,6 +182,20 @@ pub async fn bulk_update_items_disposed_status(
     item_service
         .bulk_update_disposed_status(&request.ids, request.is_disposed)
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct BulkMoveRequest {
+    ids: Vec<Uuid>,
+    container_id: String,
+}
+
+pub async fn bulk_move_to_container(
+    State((_, _, items, _, _, _, _)): State<crate::AppState>,
+    Json(request): Json<BulkMoveRequest>,
+) -> AppResult<StatusCode> {
+    items.bulk_move_to_container(&request.ids, &request.container_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
